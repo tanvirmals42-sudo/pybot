@@ -2976,12 +2976,81 @@ async def broker_gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
 BUILD_TAG = "market-live-photo-v3"
 
 
+# =====================================================================
+#  API KEY আপডেট (শুধু এডমিন):  /setkey নতুন_KEY   |   /mykey
+# =====================================================================
+# Railway-তে Volume থাকলে DATA_DIR এ তার mount path দিন (যেমন /data)
+API_KEY_FILE = os.path.join(os.getenv("DATA_DIR") or _BASE_DIR, "api_key.json")
+
+
+def load_api_key():
+    """আগে /setkey দিয়ে সেভ করা key থাকলে সেটিই ব্যবহার হবে।"""
+    global CHART_API_KEY
+    try:
+        with open(API_KEY_FILE, encoding="utf-8") as f:
+            saved = json.load(f).get("key")
+        if saved:
+            CHART_API_KEY = saved
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        logging.warning("api_key.json পড়া যায়নি: %s", e)
+
+
+def _mask_key(key: str) -> str:
+    return f"{key[:6]}****{key[-4:]}" if len(key) > 10 else "****"
+
+
+async def cmd_setkey(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global CHART_API_KEY
+    if not await _owner_only(update):
+        return
+    chat_id = update.effective_chat.id
+
+    async def say(text):
+        await context.bot.send_message(chat_id=chat_id, text=text)
+
+    try:
+        await update.message.delete()          # key যেন চ্যাটে থেকে না যায়
+    except Exception:
+        pass
+    if update.effective_chat.type != "private":
+        await say("⚠️ বটের ইনবক্সে (private chat) কমান্ডটি দিন।")
+        return
+    if len(context.args) != 1:
+        await say("ব্যবহার: /setkey নতুন_API_KEY")
+        return
+
+    CHART_API_KEY = context.args[0].strip()    # সাথে সাথে কার্যকর
+    note = ""
+    try:
+        with open(API_KEY_FILE, "w", encoding="utf-8") as f:
+            json.dump({"key": CHART_API_KEY}, f)
+    except OSError as e:
+        logging.warning("api_key.json সেভ করা যায়নি: %s", e)
+        note = "\n⚠️ ফাইলে সেভ হয়নি, রিস্টার্ট হলে আবার দিতে হবে।"
+
+    try:
+        await asyncio.to_thread(fetch_candles_from_api, "EURUSD-OTC", "M1", 5)
+        status = "✅ API টেস্ট সফল।"
+    except Exception:
+        status = "❌ API টেস্ট ব্যর্থ। Key ঠিক আছে কিনা দেখে আবার দিন।"
+    await say(f"🔑 Key আপডেট হয়েছে: {_mask_key(CHART_API_KEY)}\n{status}{note}")
+
+
+async def cmd_mykey(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _owner_only(update):
+        return
+    await update.message.reply_text(f"🔑 বর্তমান Key: {_mask_key(CHART_API_KEY)}")
+
+
 def main():
     print(f"✅ BUILD: {BUILD_TAG} (MARKET LIVE এ স্ক্রিনশট চালু)")
     if not TOKEN:
         raise SystemExit("BOT_TOKEN সেট করা নেই। আগে: export BOT_TOKEN='আপনার_টোকেন'")
     if not CHART_API_KEY:
         print("⚠️ CHART_API_KEY সেট করা নেই; API থেকে ডাটা আনা কাজ করবে না।")
+    load_api_key()
     load_removed_emojis()
     load_premium_emojis()
     print(f"Premium ইমোজি লোড হয়েছে: {len(PREMIUM_EMOJI)}টি")
@@ -3061,6 +3130,8 @@ def main():
     app.add_handler(tools_h)
 
     app.add_handler(CommandHandler('myid', cmd_myid))
+    app.add_handler(CommandHandler('setkey', cmd_setkey, filters=filters.UpdateType.MESSAGE))
+    app.add_handler(CommandHandler('mykey', cmd_mykey, filters=filters.UpdateType.MESSAGE))
     app.add_handler(CommandHandler('setemoji', cmd_setemoji))
     app.add_handler(CommandHandler('done', cmd_done))
     app.add_handler(CommandHandler('emojipack', cmd_emojipack))
